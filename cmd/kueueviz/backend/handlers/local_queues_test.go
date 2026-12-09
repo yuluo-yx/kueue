@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"kueueviz/middleware"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -29,6 +31,7 @@ import (
 )
 
 func TestFetchLocalQueues(t *testing.T) {
+	errList := errors.New("boom")
 	objs := []ctrlclient.Object{
 		makeLocalQueue("ns-1", "lq-1", "cq-a"),
 		makeLocalQueue("ns-1", "lq-2", "cq-b"),
@@ -40,7 +43,7 @@ func TestFetchLocalQueues(t *testing.T) {
 		funcs     *interceptor.Funcs
 		namespace string
 		want      []string
-		wantErr   bool
+		wantErr   error
 	}{
 		"empty namespace lists all local queues": {
 			objs: objs,
@@ -56,8 +59,8 @@ func TestFetchLocalQueues(t *testing.T) {
 			namespace: "ns-3",
 		},
 		"list error is returned": {
-			funcs:   listErrorFuncs(errors.New("boom")),
-			wantErr: true,
+			funcs:   listErrorFuncs(errList),
+			wantErr: errList,
 		},
 	}
 
@@ -66,10 +69,10 @@ func TestFetchLocalQueues(t *testing.T) {
 			h := New(newFakeClient(t, tc.funcs, tc.objs...), nil, nil)
 
 			got, err := h.fetchLocalQueues(t.Context(), tc.namespace, middleware.Identity{})
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("fetchLocalQueues() error = %v, wantErr %v", err, tc.wantErr)
+			if diff := cmp.Diff(tc.wantErr, err, cmpopts.EquateErrors()); diff != "" {
+				t.Fatalf("fetchLocalQueues() error (-want,+got):\n%s", diff)
 			}
-			if tc.wantErr {
+			if err != nil {
 				return
 			}
 
@@ -87,10 +90,10 @@ func TestFetchLocalQueues(t *testing.T) {
 
 func TestFetchLocalQueueDetails(t *testing.T) {
 	tests := map[string]struct {
-		objs      []ctrlclient.Object
-		namespace string
-		name      string
-		wantErr   bool
+		objs         []ctrlclient.Object
+		namespace    string
+		name         string
+		wantNotFound bool
 	}{
 		"returns the local queue": {
 			objs:      []ctrlclient.Object{makeLocalQueue("ns-1", "lq-1", "cq-a")},
@@ -98,10 +101,10 @@ func TestFetchLocalQueueDetails(t *testing.T) {
 			name:      "lq-1",
 		},
 		"same name in another namespace is not found": {
-			objs:      []ctrlclient.Object{makeLocalQueue("ns-1", "lq-1", "cq-a")},
-			namespace: "ns-2",
-			name:      "lq-1",
-			wantErr:   true,
+			objs:         []ctrlclient.Object{makeLocalQueue("ns-1", "lq-1", "cq-a")},
+			namespace:    "ns-2",
+			name:         "lq-1",
+			wantNotFound: true,
 		},
 	}
 
@@ -110,10 +113,13 @@ func TestFetchLocalQueueDetails(t *testing.T) {
 			h := New(newFakeClient(t, nil, tc.objs...), nil, nil)
 
 			got, err := h.fetchLocalQueueDetails(t.Context(), tc.namespace, tc.name)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("fetchLocalQueueDetails() error = %v, wantErr %v", err, tc.wantErr)
+			if tc.wantNotFound && !apierrors.IsNotFound(err) {
+				t.Fatalf("fetchLocalQueueDetails() error = %v, want NotFound", err)
 			}
-			if tc.wantErr {
+			if !tc.wantNotFound && err != nil {
+				t.Fatalf("fetchLocalQueueDetails() unexpected error: %v", err)
+			}
+			if err != nil {
 				return
 			}
 
